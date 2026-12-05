@@ -1,0 +1,12 @@
+{
+  "zombie_image_react":{
+  "Zombie":{"x": 62,"width": 90},
+        "ZombieAttack": {"x": 62,"Width": 90},
+        "ZombieBodyContinueAttack": {"x": 62,"width": 90},
+        "ZombieDie":{"x": 68,"width": 80},
+        "FlagZombie":{"x":56, "width":110},
+        "FlagZombieAttack":{"x":60, "width":100},
+        "FlagZombieBody":{"x":55, "width":110},
+        "FlagZombieBodyContinueAttack":{"x":55, "width":110}
+        }
+}
