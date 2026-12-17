@@ -1,5 +1,5 @@
-#from . import tool
-#form . import constants as c
+from . import tool
+from . import constants as c
 from .state import mainmenu,screen,level
 def main():
     game=tool.Control()
