@@ -1,8 +1,7 @@
 {
     "plant_image_rect":{
-        "Bean_normal": {"x": 28,"y": 0, "width":28,"height": 34},
-        "Pea_ice":{"x":26, "y":0, "width":30, "height":34},
-        "Chomper":{"x":0, "y":0, "width":100, "height":114},
-        "PotatoMine":{"x":0, "y":0, "width":75, "height":55},
+        "PeaNormal":{"x":28, "y":0, "width":28, "height":34},
+        "PeaIce":{"x":26, "y":0, "width":30, "height":34},
+        "PotatoMine":{"x":0, "y":0, "width":75, "height":55}
     }
 }

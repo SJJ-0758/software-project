@@ -1,32 +1,47 @@
+__author__ = 'marble_xu'
+
 import os
 import json
 import pygame as pg
 from .. import tool
 from .. import constants as c
-from ..component import map,plant,zombie,menubar
+from ..component import map, plant, zombie, menubar
+
+SHOVEL_SLOT_X = 438
+SHOVEL_SLOT_Y = 10
+FLAG_METER_X = 628
+FLAG_METER_Y = 37
+LARGE_WAVE_WARNING_TIME = 5000
+LARGE_WAVE_CENTER_Y = 180
 
 class Level(tool.State):
     def __init__(self):
         tool.State.__init__(self)
-
-    def startup(self,current_time,persist):
-        self.game_info=persist
-        self.persist=self.game_info
-        self.game_info[c.CURRENT_TIME]=current_time
-        self.map_y_len=c.GRID_Y_LEN
-        self.map=map.MAP(c.GRID_X_LEN,self.map_y_len)
-
-        self.load_map()
+    
+    def cleanup(self):
+        if getattr(self, 'shovel_active', False):
+            self.setShovelActive(False)
+        return tool.State.cleanup(self)
+    
+    def startup(self, current_time, persist):
+        self.game_info = persist
+        self.persist = self.game_info
+        self.game_info[c.CURRENT_TIME] = current_time
+        tool.play_bgm('game')
+        self.map_y_len = c.GRID_Y_LEN
+        self.map = map.Map(c.GRID_X_LEN, self.map_y_len)
+        
+        self.loadMap()
         self.setupBackground()
         self.initState()
 
-    def load_map(self):
-        map_file== 'level_' + str(self.game_info[c.LEVEL_NUM]) + '.json'
-        file_path=os.path.join('source','data','map',map_file)
-        f=open(file_path)
-        self.map_data=json.load(f)
-        f.close()
-
+    def loadMap(self):
+        level_num = min(self.game_info[c.LEVEL_NUM], 5)
+        map_file = 'level_' + str(level_num) + '.json'
+        file_path = os.path.join('sources', 'data', 'map', map_file)
+        with open(file_path, 'r', encoding='utf-8') as f:
+            self.map_data = json.load(f)
+    
     def setupBackground(self):
         img_index = self.map_data[c.BACKGROUND_TYPE]
         self.background_type = img_index
@@ -36,7 +51,7 @@ class Level(tool.State):
         self.level = pg.Surface((self.bg_rect.w, self.bg_rect.h)).convert()
         self.viewport = tool.SCREEN.get_rect(bottom=self.bg_rect.bottom)
         self.viewport.x += c.BACKGROUND_OFFSET_X
-
+    
     def setupGroups(self):
         self.sun_group = pg.sprite.Group()
         self.head_group = pg.sprite.Group()
@@ -50,7 +65,7 @@ class Level(tool.State):
             self.zombie_groups.append(pg.sprite.Group())
             self.hypno_zombie_groups.append(pg.sprite.Group())
             self.bullet_groups.append(pg.sprite.Group())
-
+    
     def setupZombies(self):
         def takeTime(element):
             return element[0]
@@ -60,6 +75,14 @@ class Level(tool.State):
             self.zombie_list.append((data['time'], data['name'], data['map_y']))
         self.zombie_start_time = 0
         self.zombie_list.sort(key=takeTime)
+        self.zombie_end_time = max((data[0] for data in self.zombie_list), default=0)
+        flag_times = [data[0] for data in self.zombie_list if data[1] == c.FLAG_ZOMBIE]
+        if flag_times:
+            self.final_wave_time = flag_times[-1]
+        else:
+            self.final_wave_time = self.zombie_end_time
+        self.show_large_wave = False
+        self.progress = 0.0
 
     def setupCars(self):
         self.cars = []
@@ -82,7 +105,7 @@ class Level(tool.State):
             for y in range(self.map.height):
                 self.map.setMapGridType(x, y, c.MAP_EXIST)
 
-    def init_State(self):
+    def initState(self):
         if c.CHOOSEBAR_TYPE in self.map_data:
             self.bar_type = self.map_data[c.CHOOSEBAR_TYPE]
         else:
@@ -97,31 +120,43 @@ class Level(tool.State):
                 self.initBowlingMap()
 
     def initChoose(self):
-        self.state=c.CHOOSE
-        self.panel=menubar.Panel(menubar.all_card_list,self.map_data[INIT_SUN_NAME])
+        self.state = c.CHOOSE
+        self.panel = menubar.Panel(menubar.all_card_list, self.map_data[c.INIT_SUN_NAME])
 
     def choose(self, mouse_pos, mouse_click):
         if mouse_pos and mouse_click[0]:
-            self.panel.check_Card_Click(mouse_pos)
-            if self.panel.check_Start_button(mouse_pos):
-                self.initPlay(self.panel.get_Selected_Cards())
+            self.panel.checkCardClick(mouse_pos)
+            if self.panel.checkStartButtonClick(mouse_pos):
+                self.initPlay(self.panel.getSelectedCards())
 
-    def initPlay(self,card_list):
-        self.state=c.PLAY
-        if self.bar_type == c.CHOOSEBAR_BOWLING:
-            self.menu=menubar.Menubar(card_list,self.map_data[c.INIT_SUN_NAME])
+    def initPlay(self, card_list):
+        self.state = c.PLAY
+        if self.bar_type == c.CHOOSEBAR_STATIC:
+            self.menubar = menubar.MenuBar(card_list, self.map_data[c.INIT_SUN_NAME])
         else:
-            self.menubar=menubar.Movebar(card_list)
+            self.menubar = menubar.MoveBar(card_list)
         self.drag_plant = False
         self.hint_image = None
         self.hint_plant = False
+        self.shovel_active = False
+        slot_image = tool.GFX.get(c.SHOVEL_SLOT_IMAGE)
+        shovel_image = tool.GFX.get(c.SHOVEL_IMAGE)
+        if slot_image:
+            self.shovel_slot_rect = slot_image.get_rect(topleft=(SHOVEL_SLOT_X, SHOVEL_SLOT_Y))
+        else:
+            self.shovel_slot_rect = pg.Rect(SHOVEL_SLOT_X, SHOVEL_SLOT_Y, 71, 35)
+        if shovel_image:
+            self.shovel_image_rect = shovel_image.get_rect(center=self.shovel_slot_rect.center)
+        else:
+            self.shovel_image_rect = self.shovel_slot_rect.copy()
+        self.shovel_rect = self.shovel_slot_rect.union(self.shovel_image_rect)
         if self.background_type == c.BACKGROUND_DAY and self.bar_type == c.CHOOSEBAR_STATIC:
             self.produce_sun = True
         else:
             self.produce_sun = False
         self.sun_timer = self.current_time
 
-        self.removeLMouseImaage()
+        self.removeMouseImage()
         self.setupGroups()
         self.setupZombies()
         self.setupCars()
@@ -130,10 +165,21 @@ class Level(tool.State):
         if self.zombie_start_time == 0:
             self.zombie_start_time = self.current_time
         elif len(self.zombie_list) > 0:
-            data =self.zombie_list[0]
-            if data[0]<=(self.current_time-self.zombie_start_time):
-                self.createZombie(data[1],data[2])
+            data = self.zombie_list[0]
+            if  data[0] <= (self.current_time - self.zombie_start_time):
+                self.createZombie(data[1], data[2])
                 self.zombie_list.remove(data)
+        if self.zombie_end_time > 0:
+            elapsed = max(0.0, self.current_time - self.zombie_start_time)
+            self.progress = min(1.0, elapsed / self.zombie_end_time)
+        else:
+            elapsed = 0.0
+            self.progress = 0.0
+        if self.final_wave_time > 0:
+            remaining = self.final_wave_time - elapsed
+            self.show_large_wave = 0 <= remaining <= LARGE_WAVE_WARNING_TIME
+        else:
+            self.show_large_wave = False
 
         for i in range(self.map_y_len):
             self.bullet_groups[i].update(self.game_info)
@@ -141,26 +187,39 @@ class Level(tool.State):
             self.zombie_groups[i].update(self.game_info)
             self.hypno_zombie_groups[i].update(self.game_info)
             for zombie in self.hypno_zombie_groups[i]:
-                if zombie.rect.x >c.SCREEN_WIDTH:
+                if zombie.rect.x > c.SCREEN_WIDTH:
                     zombie.kill()
 
         self.head_group.update(self.game_info)
         self.sun_group.update(self.game_info)
-
-        if not self.drag_plant and mouse_pos and mouse_click[0]:
-            result = self.menubar.check_Card_Click(mouse_pos)
-            if result:
-                self.setupMouseImaage()
-            elif mouse_click[0]:
-                if self.menubar.check_MenuBAR_Click(mouse_pos):
-                    self.removeLMouseImaage()
+        
+        if mouse_click[1]:
+            if self.shovel_active:
+                self.setShovelActive(False)
+            elif self.drag_plant:
+                self.removeMouseImage()
+        elif mouse_pos and mouse_click[0]:
+            if self.checkShovelClick(mouse_pos):
+                if self.shovel_active:
+                    self.setShovelActive(False)
                 else:
-                    self.addPlant()
-            elif mouse_pos is None:
-                self.setupHintImage()
-
+                    self.setShovelActive(True)
+            elif self.shovel_active:
+                self.useShovel(mouse_pos)
+                self.setShovelActive(False)
+            elif not self.drag_plant:
+                result = self.menubar.checkCardClick(mouse_pos)
+                if result:
+                    self.setupMouseImage(result[0], result[1])
+            elif self.menubar.checkMenuBarClick(mouse_pos):
+                self.removeMouseImage()
+            else:
+                self.addPlant()
+        elif self.drag_plant and mouse_pos is None:
+            self.setupHintImage()
+        
         if self.produce_sun:
-            if(self.current_time-self.sun_timer) > c.PRODUCE_SUN_INTERVAL:
+            if(self.current_time - self.sun_timer) > c.PRODUCE_SUN_INTERVAL:
                 self.sun_timer = self.current_time
                 map_x, map_y = self.map.getRandomMapIndex()
                 x, y = self.map.getMapGridPos(map_x, map_y)
@@ -168,173 +227,256 @@ class Level(tool.State):
         if not self.drag_plant and mouse_pos and mouse_click[0]:
             for sun in self.sun_group:
                 if sun.checkCollision(mouse_pos[0], mouse_pos[1]):
-                    self.menubar.increase_Sunvalue(sun.sun_value)
+                    self.menubar.increaseSunValue(sun.sun_value)
 
         for car in self.cars:
             car.update(self.game_info)
+
         self.menubar.update(self.current_time)
-        self.checkBulletsCollision()
-        self.checkZombieCollision()
+
+        self.checkBulletCollisions()
+        self.checkZombieCollisions()
         self.checkPlants()
-        self.checkCarCollision()
+        self.checkCarCollisions()
         self.checkGameState()
 
-    def createZombie(self,name,map_y):
-        x,y=self.map.getMapGridPos(0,map_y)
-        if name==c.NORMAL_ZOMBIE:
-            self.zombie_groups[map_y].add(zombie.NormalZombie(c.ZOMBIE_START_X,y,self.head_group))
-        elif name==c.CONEHEAD_ZOMBIE:
-            self.zombie_groups[map_y].add(zombie.ConeHeadZombie(c.ZOMBIE_START_X,y,self.head_group))
-        elif name==c.BUCKETHEAD_ZOMBIE:
-            self.name==c.BUCKETHEAD_ZOMBIE[map_y].add(zombie.BUCKetHeadZombie(c.BUCKET_START_X,y,self.head_group))
-        elif name==c.FLAG_ZOMBIE:
-            self.zombie_groups[map_y].add(zombie.FlagZombie(c.FLAG_START_X,y,self.head_group))
-        elif name==c.NEWSPAPER_ZOMBIE:
-            self.zombie_groups[map_y].add(zombie.Newspaper(c.ZOMBIE_START_X,y,self.head_group))
+    def createZombie(self, name, map_y):
+        x, y = self.map.getMapGridPos(0, map_y)
+        if name == c.NORMAL_ZOMBIE:
+            self.zombie_groups[map_y].add(zombie.NormalZombie(c.ZOMBIE_START_X, y, self.head_group))
+        elif name == c.CONEHEAD_ZOMBIE:
+            self.zombie_groups[map_y].add(zombie.ConeHeadZombie(c.ZOMBIE_START_X, y, self.head_group))
+        elif name == c.BUCKETHEAD_ZOMBIE:
+            self.zombie_groups[map_y].add(zombie.BucketHeadZombie(c.ZOMBIE_START_X, y, self.head_group))
+        elif name == c.FLAG_ZOMBIE:
+            self.zombie_groups[map_y].add(zombie.FlagZombie(c.ZOMBIE_START_X, y, self.head_group))
+        elif name == c.NEWSPAPER_ZOMBIE:
+            self.zombie_groups[map_y].add(zombie.NewspaperZombie(c.ZOMBIE_START_X, y, self.head_group))
 
     def canSeedPlant(self):
-        x,y=pg.mouse.get_pos()
-        return self.map.showPlant(x,y)
-
+        x, y = pg.mouse.get_pos()
+        return self.map.showPlant(x, y)
+        
     def addPlant(self):
-        pos= self.canSeedPlant()
-        if pos is None: return
+        pos = self.canSeedPlant()
+        if pos is None:
+            return
 
         if self.hint_image is None:
             self.setupHintImage()
-        x,y=self.hint_rect,centerx,self.hint_rect.bottom
-        map_x,map_y = self.map.getMapIndex(x,y)
-        if self.plant_name== c.SUNFLOWER:
-            new_plant = plant.Sunflower(x,y,self.sun_group)
-        elif self.plant_name== c.PEASHOOTER:
-            new_plant = plant.Peashooter(x,y,self.bull_group[map_y])
-        elif self.plant_name== c.SNOWPEASHOOTER:
-            new_plant = plant.SnowPeaShooter(x,y,self.bull_group[map_y])
-        elif self.plant_name== c.WALLNUT:
-            new_plant = plant.WallNut(x,y)
-        elif self.plant_name== c.CHERRYBOMB:
-            new_plant=plant.CherryBomb(x,y)
-        elif self.plant_name== c.PATATOMINE:
-            new_plant = plant.Patatomine(x,y)
+        x, y = self.hint_rect.centerx, self.hint_rect.bottom
+        map_x, map_y = self.map.getMapIndex(x, y)
+        if self.plant_name == c.SUNFLOWER:
+            new_plant = plant.SunFlower(x, y, self.sun_group)
+        elif self.plant_name == c.PEASHOOTER:
+            new_plant = plant.PeaShooter(x, y, self.bullet_groups[map_y])
+        elif self.plant_name == c.SNOWPEASHOOTER:
+            new_plant = plant.SnowPeaShooter(x, y, self.bullet_groups[map_y])
+        elif self.plant_name == c.WALLNUT:
+            new_plant = plant.WallNut(x, y)
+        elif self.plant_name == c.CHERRYBOMB:
+            new_plant = plant.CherryBomb(x, y)
+        elif self.plant_name == c.THREEPEASHOOTER:
+            new_plant = plant.ThreePeaShooter(x, y, self.bullet_groups, map_y)
+        elif self.plant_name == c.REPEATERPEA:
+            new_plant = plant.RepeaterPea(x, y, self.bullet_groups[map_y])
+        elif self.plant_name == c.CHOMPER:
+            new_plant = plant.Chomper(x, y)
+        elif self.plant_name == c.PUFFSHROOM:
+            new_plant = plant.PuffShroom(x, y, self.bullet_groups[map_y])
+        elif self.plant_name == c.POTATOMINE:
+            new_plant = plant.PotatoMine(x, y)
+        elif self.plant_name == c.SQUASH:
+            new_plant = plant.Squash(x, y)
+        elif self.plant_name == c.SPIKEWEED:
+            new_plant = plant.Spikeweed(x, y)
+        elif self.plant_name == c.JALAPENO:
+            new_plant = plant.Jalapeno(x, y)
+        elif self.plant_name == c.SCAREDYSHROOM:
+            new_plant = plant.ScaredyShroom(x, y, self.bullet_groups[map_y])
+        elif self.plant_name == c.SUNSHROOM:
+            new_plant = plant.SunShroom(x, y, self.sun_group)
+        elif self.plant_name == c.ICESHROOM:
+            new_plant = plant.IceShroom(x, y)
+        elif self.plant_name == c.HYPNOSHROOM:
+            new_plant = plant.HypnoShroom(x, y)
+        elif self.plant_name == c.WALLNUTBOWLING:
+            new_plant = plant.WallNutBowling(x, y, map_y, self)
+        elif self.plant_name == c.REDWALLNUTBOWLING:
+            new_plant = plant.RedWallNutBowling(x, y)
 
+        if new_plant.can_sleep and self.background_type == c.BACKGROUND_DAY:
+            new_plant.setSleep()
+        self.plant_groups[map_y].add(new_plant)
+        tool.play_sound('planted')
         if self.bar_type == c.CHOOSEBAR_STATIC:
-            self.menubar.decrease_Sunvalue(self.select_plant.sun_value)
-            self.menubar.set_CardFrozenTime(self.plant_name)
+            self.menubar.decreaseSunValue(self.select_plant.sun_cost)
+            self.menubar.setCardFrozenTime(self.plant_name)
         else:
             self.menubar.deleateCard(self.select_plant)
 
-        if self.bar_type == c.CHOOSEBAR_BOWLING:
-            self.map.setMapGridType(map_x,map_y,c.MAP_EXIST)
-        self.removeLMouseImaage()
-        #print('addPlant map[%d %d],grid[%d %d] pos[%d %d]'
-        # %(map_x,map_y,x,y,pos[0],pos[1]))
+        if self.bar_type != c.CHOSSEBAR_BOWLING:
+            self.map.setMapGridType(map_x, map_y, c.MAP_EXIST)
+        self.removeMouseImage()
+        #print('addPlant map[%d,%d], grid pos[%d, %d] pos[%d, %d]' % (map_x, map_y, x, y, pos[0], pos[1]))
 
     def setupHintImage(self):
         pos = self.canSeedPlant()
         if pos and self.mouse_image:
             if (self.hint_image and pos[0] == self.hint_rect.x and
-                    pos[1] == self.hint_rect.y):
+                pos[1] == self.hint_rect.y):
                 return
             width, height = self.mouse_rect.w, self.mouse_rect.h
             image = pg.Surface([width, height])
-            image.blit(self.mouse_image, (0, 0),(0,0,width,height))
-            image .set_colorkey(c.BLACK)
+            image.blit(self.mouse_image, (0, 0), (0, 0, width, height))
+            image.set_colorkey(c.BLACK)
             image.set_alpha(128)
             self.hint_image = image
             self.hint_rect = image.get_rect()
             self.hint_rect.centerx = pos[0]
             self.hint_rect.bottom = pos[1]
-            self.hint_plant= True
+            self.hint_plant = True
         else:
-            self.hint_image = False
+            self.hint_plant = False
 
-    def setupMouseImaage(self,plant_name,select_plant):
-        frame_list=tool.GFX[plant_name]
+    def setupMouseImage(self, plant_name, select_plant):
+        frame_list = tool.GFX[plant_name]
         if plant_name in tool.PLANT_RECT:
             data = tool.PLANT_RECT[plant_name]
-            x,y,width,height = data['x'],data['y'],data['width'],data['height']
+            x, y, width, height = data['x'], data['y'], data['width'], data['height']
         else:
-            x,y=0,0
-            rect =frame_list[0].get_rect()
-            width,height = rect.w,rect.h
+            x, y = 0, 0
+            rect = frame_list[0].get_rect()
+            width, height = rect.w, rect.h
 
-        if(plant_name == c.POTATOMINE ):
+        if (plant_name == c.POTATOMINE or plant_name == c.SQUASH or
+            plant_name == c.SPIKEWEED or plant_name == c.JALAPENO or
+            plant_name == c.SCAREDYSHROOM or plant_name == c.SUNSHROOM or
+            plant_name == c.ICESHROOM or plant_name == c.HYPNOSHROOM or
+            plant_name == c.WALLNUTBOWLING or plant_name == c.REDWALLNUTBOWLING):
             color = c.WHITE
         else:
             color = c.BLACK
-        self.mouse_image = tool.get_image(frame_list[0],x,y,width,height,color,1)
+        self.mouse_image = tool.get_image(frame_list[0], x, y, width, height, color, 1)
         self.mouse_rect = self.mouse_image.get_rect()
-        pg.move.set_visible(False)
+        pg.mouse.set_visible(False)
         self.drag_plant = True
         self.plant_name = plant_name
-        self.selected_plant = select_plant
+        self.select_plant = select_plant
 
-    def removeLMouseImaage(self):
+    def removeMouseImage(self):
         pg.mouse.set_visible(True)
         self.drag_plant = False
         self.mouse_image = None
         self.hint_image = None
         self.hint_plant = False
 
+    def setShovelActive(self, active):
+        if active and self.drag_plant:
+            self.removeMouseImage()
+        self.shovel_active = active
+        pg.mouse.set_visible(not active)
+
+    def checkShovelClick(self, mouse_pos):
+        return self.shovel_rect.collidepoint(mouse_pos)
+
+    def useShovel(self, mouse_pos):
+        for i in range(self.map_y_len):
+            for plant_obj in list(self.plant_groups[i]):
+                if plant_obj.rect.collidepoint(mouse_pos):
+                    self.removePlant(plant_obj)
+                    return True
+        map_x, map_y = self.map.getMapIndex(mouse_pos[0], mouse_pos[1])
+        if not self.map.isValid(map_x, map_y):
+            return False
+        for plant_obj in list(self.plant_groups[map_y]):
+            px, py = plant_obj.getPosition()
+            pmx, pmy = self.map.getMapIndex(px, py)
+            if pmx == map_x and pmy == map_y:
+                self.removePlant(plant_obj)
+                return True
+        return False
+
+    def removePlant(self, plant_obj):
+        x, y = plant_obj.getPosition()
+        map_x, map_y = self.map.getMapIndex(x, y)
+        if self.map.isValid(map_x, map_y):
+            self.map.setMapGridType(map_x, map_y, c.MAP_EMPTY)
+        plant_obj.health = 0
+        plant_obj.kill()
+
     def checkBulletCollisions(self):
         collided_func = pg.sprite.collide_circle_ratio(0.7)
         for i in range(self.map_y_len):
             for bullet in self.bullet_groups[i]:
                 if bullet.state == c.FLY:
-                    zombie = pg.sprite.spritecollideany(bullet, self.bullet_groups[i],collided_func)
+                    zombie = pg.sprite.spritecollideany(bullet, self.zombie_groups[i], collided_func)
                     if zombie and zombie.state != c.DIE:
-                        zombie.setDamage(bullet.damage,bullet.ice)
+                        zombie.setDamage(bullet.damage, bullet.ice)
                         bullet.setExplode()
+    
     def checkZombieCollisions(self):
-        if self.bar_type==c.CHOOSEBAR_BOWLING:
-            ratio =0.6
+        if self.bar_type == c.CHOSSEBAR_BOWLING:
+            ratio = 0.6
         else:
-            ratio=0.7
-        collided_func= pg.sprite.collide_circle_ratio(ratio)
+            ratio = 0.7
+        collided_func = pg.sprite.collide_circle_ratio(ratio)
         for i in range(self.map_y_len):
-            hypo_zombie = []
+            hypo_zombies = []
             for zombie in self.zombie_groups[i]:
                 if zombie.state != c.WALK:
                     continue
-                plant =pg.sprite.spritecollide(zombie, self.plant_groups[i],collided_func)
+                plant = pg.sprite.spritecollideany(zombie, self.plant_groups[i], collided_func)
                 if plant:
-                    zombie.setAttack(plant)
-        for hypno_zombie in self.hypno_zombie_groups[i]:
-            if hypno_zombie.health <=0:
-                continue
-            zombie_list= pg.sprite.spritecollide(hypno_zombie, self.zombie_groups[i],False
-                                                 ,collided_func)
-            for zombie in zombie_list:
-                if zombie.state == c.DIE:
+                    if plant.name == c.WALLNUTBOWLING:
+                        if plant.canHit(i):
+                            zombie.setDamage(c.WALLNUT_BOWLING_DAMAGE)
+                            plant.changeDirection(i)
+                    elif plant.name == c.REDWALLNUTBOWLING:
+                        if plant.state == c.IDLE:
+                            plant.setAttack()
+                    elif plant.name == c.POTATOMINE and not plant.is_init:
+                        pass
+                    elif plant.name != c.SPIKEWEED:
+                        zombie.setAttack(plant)
+
+            for hypno_zombie in self.hypno_zombie_groups[i]:
+                if hypno_zombie.health <= 0:
                     continue
-                if zombiel.state == c.WALK:
-                    zombie.setAttack(hypno_zombie,False)
-                if hypno_zombie.state == c.WALK:
-                    hypo_zombie.setAttack(zombie,False)
+                zombie_list = pg.sprite.spritecollide(hypno_zombie,
+                               self.zombie_groups[i], False,collided_func)
+                for zombie in zombie_list:
+                    if zombie.state == c.DIE:
+                        continue
+                    if zombie.state == c.WALK:
+                        zombie.setAttack(hypno_zombie, False)
+                    if hypno_zombie.state == c.WALK:
+                        hypno_zombie.setAttack(zombie, False)
+
     def checkCarCollisions(self):
-        collided_func =pg.sprite.collide_circle_ratio(0.8)
+        collided_func = pg.sprite.collide_circle_ratio(0.8)
         for car in self.cars:
-            zombies =pg.sprite.spritecollide(car, self.zombie_groups[car.map_y],False,collided_func)
+            zombies = pg.sprite.spritecollide(car, self.zombie_groups[car.map_y], False, collided_func)
             for zombie in zombies:
                 if zombie and zombie.state != c.DIE:
                     car.setWalk()
                     zombie.setDie()
             if car.dead:
                 self.cars.remove(car)
-    def boomZombies(self,x,map_y,y_range,x_range):
+
+    def boomZombies(self, x, map_y, y_range, x_range):
         for i in range(self.map_y_len):
-            continue
-        for zombie in self.zombie_groups[i]:
             if abs(i - map_y) > y_range:
                 continue
             for zombie in self.zombie_groups[i]:
                 if abs(zombie.rect.centerx - x) <= x_range:
                     zombie.setBoomDie()
+
     def freezeZombies(self, plant):
         for i in range(self.map_y_len):
             for zombie in self.zombie_groups[i]:
                 if zombie.rect.centerx < c.SCREEN_WIDTH:
-                    zombie.setFreeze(plant.trap_frames[0])
+                    zombie.setFreeze(tool.GFX[c.ICETRAP][0])
 
     def killPlant(self, plant):
         x, y = plant.getPosition()
@@ -342,10 +484,10 @@ class Level(tool.State):
         if self.bar_type != c.CHOSSEBAR_BOWLING:
             self.map.setMapGridType(map_x, map_y, c.MAP_EMPTY)
         if (plant.name == c.CHERRYBOMB or plant.name == c.JALAPENO or
-                (plant.name == c.POTATOMINE and not plant.is_init) or
-                plant.name == c.REDWALLNUTBOWLING):
+            (plant.name == c.POTATOMINE and not plant.is_init) or
+            plant.name == c.REDWALLNUTBOWLING):
             self.boomZombies(plant.rect.centerx, map_y, plant.explode_y_range,
-                             plant.explode_x_range)
+                            plant.explode_x_range)
         elif plant.name == c.ICESHROOM and plant.state != c.SLEEP:
             self.freezeZombies(plant)
         elif plant.name == c.HYPNOSHROOM and plant.state != c.SLEEP:
@@ -362,16 +504,16 @@ class Level(tool.State):
             if plant.state == c.IDLE:
                 if zombie_len > 0:
                     plant.setAttack()
-                elif (i - 1) >= 0 and len(self.zombie_groups[i - 1]) > 0:
+                elif (i-1) >= 0 and len(self.zombie_groups[i-1]) > 0:
                     plant.setAttack()
-                elif (i + 1) < self.map_y_len and len(self.zombie_groups[i + 1]) > 0:
+                elif (i+1) < self.map_y_len and len(self.zombie_groups[i+1]) > 0:
                     plant.setAttack()
             elif plant.state == c.ATTACK:
                 if zombie_len > 0:
                     pass
-                elif (i - 1) >= 0 and len(self.zombie_groups[i - 1]) > 0:
+                elif (i-1) >= 0 and len(self.zombie_groups[i-1]) > 0:
                     pass
-                elif (i + 1) < self.map_y_len and len(self.zombie_groups[i + 1]) > 0:
+                elif (i+1) < self.map_y_len and len(self.zombie_groups[i+1]) > 0:
                     pass
                 else:
                     plant.setIdle()
@@ -417,8 +559,8 @@ class Level(tool.State):
                     plant.setAttack()
             elif plant.state != c.IDLE:
                 plant.setIdle()
-        elif (plant.name == c.WALLNUTBOWLING or
-              plant.name == c.REDWALLNUTBOWLING):
+        elif(plant.name == c.WALLNUTBOWLING or
+             plant.name == c.REDWALLNUTBOWLING):
             pass
         else:
             can_attack = False
@@ -431,6 +573,7 @@ class Level(tool.State):
                 plant.setAttack()
             elif (plant.state == c.ATTACK and not can_attack):
                 plant.setIdle()
+
     def checkPlants(self):
         for i in range(self.map_y_len):
             for plant in self.plant_groups[i]:
@@ -446,20 +589,74 @@ class Level(tool.State):
             if len(self.zombie_groups[i]) > 0:
                 return False
         return True
+    
     def checkLose(self):
         for i in range(self.map_y_len):
             for zombie in self.zombie_groups[i]:
                 if zombie.rect.right < 0:
                     return True
         return False
+
     def checkGameState(self):
         if self.checkVictory():
             self.game_info[c.LEVEL_NUM] += 1
+            if self.game_info[c.LEVEL_NUM] > 5:
+                self.game_info[c.LEVEL_NUM] = c.START_LEVEL_NUM
+            tool.play_sound('game_victory')
             self.next = c.GAME_VICTORY
             self.done = True
         elif self.checkLose():
             self.next = c.GAME_LOSE
             self.done = True
+
+    def drawShovel(self, surface):
+        slot_image = tool.GFX.get(c.SHOVEL_SLOT_IMAGE)
+        shovel_image = tool.GFX.get(c.SHOVEL_IMAGE)
+        if slot_image:
+            surface.blit(slot_image, self.shovel_slot_rect)
+        if shovel_image and not self.shovel_active:
+            surface.blit(shovel_image, self.shovel_image_rect)
+
+    def drawShovelCursor(self, surface):
+        shovel_image = tool.GFX.get(c.SHOVEL_IMAGE)
+        if shovel_image:
+            x, y = pg.mouse.get_pos()
+            rect = shovel_image.get_rect(center=(x, y))
+            surface.blit(shovel_image, rect)
+
+    def drawProgressMeter(self, surface):
+        empty = tool.GFX.get(c.FLAG_METER_EMPTY)
+        full = tool.GFX.get(c.FLAG_METER_FULL)
+        label = tool.GFX.get(c.FLAG_METER_LABEL)
+        head = tool.GFX.get(c.FLAG_METER_HEAD)
+        if not empty:
+            return
+        meter_rect = empty.get_rect(topleft=(FLAG_METER_X, FLAG_METER_Y))
+        meter = empty.copy()
+        if full and self.progress > 0:
+            fill_width = int(full.get_width() * self.progress)
+            if fill_width > 0:
+                meter.blit(full, (0, 0), (0, 0, fill_width, full.get_height()))
+        surface.blit(meter, meter_rect)
+        if label:
+            label_rect = label.get_rect(midbottom=(meter_rect.centerx, meter_rect.top - 4))
+            surface.blit(label, label_rect)
+        if head:
+            min_x = meter_rect.left + head.get_width() // 2
+            max_x = meter_rect.right - head.get_width() // 2
+            head_x = int(meter_rect.left + self.progress * (meter_rect.width - 1))
+            head_x = max(min_x, min(max_x, head_x))
+            head_rect = head.get_rect(center=(head_x, meter_rect.centery - 1))
+            surface.blit(head, head_rect)
+
+    def drawLargeWaveWarning(self, surface):
+        if not self.show_large_wave:
+            return
+        image = tool.GFX.get(c.LARGE_WAVE_IMAGE)
+        if image:
+            rect = image.get_rect(center=(c.SCREEN_WIDTH // 2, LARGE_WAVE_CENTER_Y))
+            surface.blit(image, rect)
+
     def drawMouseShow(self, surface):
         if self.hint_plant:
             surface.blit(self.hint_image, self.hint_rect)
@@ -474,7 +671,7 @@ class Level(tool.State):
 
     def draw(self, surface):
         self.level.blit(self.background, self.viewport, self.viewport)
-        surface.blit(self.level, (0, 0), self.viewport)
+        surface.blit(self.level, (0,0), self.viewport)
         if self.state == c.CHOOSE:
             self.panel.draw(surface)
         elif self.state == c.PLAY:
@@ -489,9 +686,11 @@ class Level(tool.State):
                 car.draw(surface)
             self.head_group.draw(surface)
             self.sun_group.draw(surface)
+            self.drawShovel(surface)
+            self.drawProgressMeter(surface)
+            self.drawLargeWaveWarning(surface)
 
             if self.drag_plant:
                 self.drawMouseShow(surface)
-
-
-
+            elif self.shovel_active:
+                self.drawShovelCursor(surface)
